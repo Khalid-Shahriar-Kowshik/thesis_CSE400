@@ -41,12 +41,23 @@ tf.random.set_seed(config.seed)
 # loading the dataset according to the required model
 train_ds, test_ds = load_multi_domain_ds(config)
 
+if config.number_of_domains == 4 and config.domains == ["frame0", "frame1", "frame2", "frame3"]:
+    logging.info("Joint temporal contract active: input=(frame0, frame2), target=(frame1, frame3)")
+elif config.number_of_domains == 3 and config.domains == ["frame0", "frame1", "frame2"]:
+    logging.info("Single-input temporal contract active: input=(frame1), target=(frame0, frame2)")
+else:
+    logging.warning("Domains are not in a supported temporal contract order.")
+
 # instantiates the model
 model = MDIGANModel(config)
 
 io_utils.save_model_description(model)
 if config.verbose:
-    model.discriminator.summary()
+    if hasattr(model, "discriminators"):
+        for discriminator in model.discriminators:
+            discriminator.summary()
+    else:
+        model.discriminator.summary()
     model.generator.summary()
 parser.save_configuration()
 

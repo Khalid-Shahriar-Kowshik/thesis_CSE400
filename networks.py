@@ -149,3 +149,95 @@ def collagan_original_discriminator(number_of_domains, image_size, output_channe
 
     return tf.keras.Model(inputs=inputs, outputs=[patches, classification], name="CollaGANDiscriminator")
 
+
+def joint_unet_generator(image_size, input_channels=6, output_channels=6, capacity=1):
+    """
+    Joint conditional generator:
+      input  shape: [b, s, s, 6]  = concat(frame0_rgb, frame2_rgb)
+      output shape: [b, s, s, 6]  = concat(pred_frame1_rgb, pred_frame3_rgb)
+    """
+
+    def conv_block(block_input, filters, regularizer="l2"):
+        x = layers.Conv2D(filters, 3, strides=1, padding="same", kernel_regularizer=regularizer)(block_input)
+        x = tfalayers.InstanceNormalization()(x)
+        x = layers.ReLU()(x)
+        return x
+
+    def downsample(block_input, filters):
+        return layers.Conv2D(filters, 4, strides=2, padding="same", use_bias=False)(block_input)
+
+    def upsample(block_input, filters):
+        return layers.Conv2DTranspose(filters, 4, strides=2, padding="same", use_bias=False)(block_input)
+
+    def conv_1x1(block_input, filters):
+        return layers.Conv2D(filters, 1, strides=1, padding="same", use_bias=False, activation="tanh")(block_input)
+
+    inputs = layers.Input(shape=[image_size, image_size, input_channels], name="joint_source_frames")
+
+    base_filters = 64 * capacity
+
+    conv_0 = conv_block(inputs, base_filters * 1)
+    conv_0 = conv_block(conv_0, base_filters * 1)
+    down_1 = downsample(conv_0, base_filters * 2)
+
+    conv_1 = conv_block(down_1, base_filters * 2)
+    conv_1 = conv_block(conv_1, base_filters * 2)
+    down_2 = downsample(conv_1, base_filters * 4)
+
+    conv_2 = conv_block(down_2, base_filters * 4)
+    conv_2 = conv_block(conv_2, base_filters * 4)
+    down_3 = downsample(conv_2, base_filters * 8)
+
+    conv_3 = conv_block(down_3, base_filters * 8)
+    conv_3 = conv_block(conv_3, base_filters * 8)
+    down_4 = downsample(conv_3, base_filters * 16)
+
+    bottleneck = conv_block(down_4, base_filters * 16)
+    bottleneck = conv_block(bottleneck, base_filters * 16)
+
+    up_3 = upsample(bottleneck, base_filters * 8)
+    up_3 = tf.concat([up_3, conv_3], axis=-1)
+    up_3 = conv_block(up_3, base_filters * 8)
+    up_3 = conv_block(up_3, base_filters * 8)
+
+    up_2 = upsample(up_3, base_filters * 4)
+    up_2 = tf.concat([up_2, conv_2], axis=-1)
+    up_2 = conv_block(up_2, base_filters * 4)
+    up_2 = conv_block(up_2, base_filters * 4)
+
+    up_1 = upsample(up_2, base_filters * 2)
+    up_1 = tf.concat([up_1, conv_1], axis=-1)
+    up_1 = conv_block(up_1, base_filters * 2)
+    up_1 = conv_block(up_1, base_filters * 2)
+
+    up_0 = upsample(up_1, base_filters * 1)
+    up_0 = tf.concat([up_0, conv_0], axis=-1)
+    up_0 = conv_block(up_0, base_filters * 1)
+    up_0 = conv_block(up_0, base_filters * 1)
+
+    outputs = conv_1x1(up_0, output_channels)
+    return tf.keras.Model(inputs=inputs, outputs=outputs, name="JointUNetGenerator")
+
+
+def conditional_patchgan_discriminator(image_size, input_channels=9, base_filters=64, name="ConditionalPatchGAN"):
+    """
+    Conditional PatchGAN:
+      input shape: [b, s, s, 9] = concat(frame0_rgb, frame2_rgb, candidate_target_rgb)
+      output shape: [b, h, w, 1]
+    """
+
+    def downsample(block_input, filters):
+        x = layers.Conv2D(filters, 4, strides=2, padding="same", use_bias=False)(block_input)
+        x = layers.LeakyReLU()(x)
+        return x
+
+    inputs = layers.Input(shape=[image_size, image_size, input_channels], name=f"{name}_input")
+    x = downsample(inputs, base_filters * 1)
+    x = downsample(x, base_filters * 2)
+    x = downsample(x, base_filters * 4)
+    x = downsample(x, base_filters * 8)
+    x = downsample(x, base_filters * 16)
+    x = layers.Dropout(0.3)(x)
+    patches = layers.Conv2D(1, 3, strides=1, padding="same", use_bias=False, name=f"{name}_patches")(x)
+    return tf.keras.Model(inputs=inputs, outputs=patches, name=name)
+

@@ -7,8 +7,8 @@ from util.io_utils import ensure_folder_structure
 
 SEED = 42
 
-DATASET_NAMES = ["tiny-hero", "rpg-maker-2000", "rpg-maker-xp", "rpg-maker-vxace", "miscellaneous"]
-DOMAINS = ["back", "left", "front", "right"]
+DATASET_NAMES = ["tiny-hero", "rpg-maker-2000", "rpg-maker-xp", "rpg-maker-vxace", "miscellaneous", "walking-left"]
+DOMAINS = ["frame0", "frame1", "frame2", "frame3"]
 TRAIN_PERCENTAGE = 0.85
 BATCH_SIZE = 4
 
@@ -19,6 +19,7 @@ OUTPUT_CHANNELS = 4
 LAMBDA_DOMAIN = 1.
 LAMBDA_L1 = 10.
 LAMBDA_SSIM = 10.
+LAMBDA_EDGE = 5.
 LR = 0.0001
 
 
@@ -78,6 +79,8 @@ class OptionParser(metaclass=SingletonMeta):
                                                                           "(cyclic)")
         self.parser.add_argument("--lambda-ssim", type=float, help="value for λssim",
                                  default=LAMBDA_SSIM)
+        self.parser.add_argument("--lambda-edge", type=float, help="value for λedge",
+                     default=LAMBDA_EDGE)
 
         # --- AUGMENTATION: regarding the augmentation of the images (for the pose imputation, hue rotation is best)
         self.parser.add_argument("--no-aug", action="store_true", help="Disables all augmentation",
@@ -111,6 +114,8 @@ class OptionParser(metaclass=SingletonMeta):
                                  help="Uses the Tiny Hero dataset")
         self.parser.add_argument("--misc", action="store_true", default=False,
                                  help="Uses the miscellaneous sprites dataset")
+        self.parser.add_argument("--walking", action="store_true", default=False,
+                                 help="Uses the walking-left frames dataset")
 
         self.initialized = True
 
@@ -128,7 +133,7 @@ class OptionParser(metaclass=SingletonMeta):
         if self.values.no_aug:
             setattr(self.values, "no_hue", True)
             setattr(self.values, "no_tran", True)
-        datasets_used = list(filter(lambda opt: getattr(self.values, opt), ["tiny", "rm2k", "rmxp", "rmvx", "misc"]))
+        datasets_used = list(filter(lambda opt: getattr(self.values, opt), ["tiny", "rm2k", "rmxp", "rmvx", "misc", "walking"]))
         setattr(self.values, "datasets_used", datasets_used)
         if len(datasets_used) == 0:
             raise Exception("No dataset was supplied with: --tiny, --rm2k, --rmxp, --rmvx, --misc")
@@ -142,8 +147,36 @@ class OptionParser(metaclass=SingletonMeta):
         setattr(self.values, "run_string", datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
 
         dataset_mask = list(
-            map(lambda opt: 1 if getattr(self.values, opt) else 0, ["tiny", "rm2k", "rmxp", "rmvx", "misc"]))
-        dataset_sizes = [912, 216, 294, 408, 12372]
+            map(lambda opt: 1 if getattr(self.values, opt) else 0, ["tiny", "rm2k", "rmxp", "rmvx", "misc", "walking"]))
+        dataset_sizes = [912, 216, 294, 408, 12372, 54]
+
+        # In temporal 3-frame XP mode, one character consumes 3 ordered frames.
+        # Prefer pre-split temporal folders if they exist, otherwise infer from 1-left.
+        use_rmxp_single_input_temporal_contract = (
+            self.values.rmxp and self.values.domains == ["frame0", "frame1", "frame2"]
+        )
+        if use_rmxp_single_input_temporal_contract:
+            rmxp_root = os.sep.join(["datasets", "rpg-maker-xp"])
+            train_temporal_domain0 = os.sep.join([rmxp_root, "train", "0-frame0"])
+            test_temporal_domain0 = os.sep.join([rmxp_root, "test", "0-frame0"])
+
+            temporal_size = 0
+            if os.path.isdir(train_temporal_domain0) and os.path.isdir(test_temporal_domain0):
+                train_count = len([f for f in os.listdir(train_temporal_domain0) if f.endswith(".png")])
+                test_count = len([f for f in os.listdir(test_temporal_domain0) if f.endswith(".png")])
+                temporal_size = train_count + test_count
+            else:
+                train_left = os.sep.join([rmxp_root, "train", "1-left"])
+                test_left = os.sep.join([rmxp_root, "test", "1-left"])
+                if os.path.isdir(train_left) and os.path.isdir(test_left):
+                    train_count = len([f for f in os.listdir(train_left) if f.endswith(".png")])
+                    test_count = len([f for f in os.listdir(test_left) if f.endswith(".png")])
+                    temporal_size = (train_count // 3) + (test_count // 3)
+
+            if temporal_size > 0:
+                # dataset index 2 is rpg-maker-xp
+                dataset_sizes[2] = temporal_size
+
         dataset_sizes = [n * m for n, m in zip(dataset_sizes, dataset_mask)]
         train_sizes = [ceil(n * TRAIN_PERCENTAGE) for n in dataset_sizes]
         train_size = sum(train_sizes)

@@ -56,6 +56,60 @@ def show_eta(training_start_time, step_start_time, current_step, total_steps,
 
 
 def preview_generated_images_during_training(model, examples, save_name, step):
+    if hasattr(model, "predict_dual_targets") and len(examples) > 0 and len(examples[0]) in (3, 4):
+        use_four_frame = len(examples[0]) == 4
+        if use_four_frame:
+            title = ["Input frame0", "Input frame2", "GT frame1", "Pred frame1", "GT frame3", "Pred frame3"]
+            pred_title_indices = [3, 5]
+        else:
+            title = ["Input frame1", "GT frame0", "Pred frame0", "GT frame2", "Pred frame2"]
+            pred_title_indices = [2, 4]
+
+        num_images = len(examples)
+        num_columns = len(title)
+
+        if step is not None:
+            if step == 1:
+                step = 0
+            for idx in pred_title_indices:
+                title[idx] += f" ({step / 1000}k)"
+
+        figure = plt.figure(figsize=(4 * num_columns, 4 * num_images))
+        for i, example in enumerate(examples):
+            if use_four_frame:
+                frame0, frame2, frame1, frame3 = [tf.constant(frame[..., :3]) for frame in example]
+                tf.debugging.assert_equal(tf.shape(frame0)[-1], 3)
+                tf.debugging.assert_equal(tf.shape(frame2)[-1], 3)
+                tf.debugging.assert_equal(tf.shape(frame1)[-1], 3)
+                tf.debugging.assert_equal(tf.shape(frame3)[-1], 3)
+                pred1, pred3 = model.predict_dual_targets(
+                    frame0[tf.newaxis, ...], frame2[tf.newaxis, ...], training=False)
+                pred1, pred3 = pred1[0], pred3[0]
+                images = [frame0, frame2, frame1, pred1, frame3, pred3]
+            else:
+                frame1, frame0, frame2 = [tf.constant(frame[..., :3]) for frame in example]
+                tf.debugging.assert_equal(tf.shape(frame1)[-1], 3)
+                tf.debugging.assert_equal(tf.shape(frame0)[-1], 3)
+                tf.debugging.assert_equal(tf.shape(frame2)[-1], 3)
+                pred0, pred2 = model.predict_dual_targets(frame1[tf.newaxis, ...], training=False)
+                pred0, pred2 = pred0[0], pred2[0]
+                images = [frame1, frame0, pred0, frame2, pred2]
+
+            for j in range(num_columns):
+                idx = i * num_columns + j + 1
+                plt.subplot(num_images, num_columns, idx)
+                if i == 0:
+                    plt.title(title[j], fontdict={"fontsize": 20})
+                plt.imshow(images[j] * 0.5 + 0.5)
+                plt.axis("off")
+
+        figure.tight_layout()
+
+        if save_name is not None:
+            plt.savefig(save_name, transparent=True)
+
+        return figure
+
     number_of_domains = model.config.number_of_domains
     title = [f"Input {i}" for i in range(number_of_domains)] + ["Target", "Generated"]
     num_images = len(examples)
@@ -106,6 +160,67 @@ def preview_generated_images_during_training(model, examples, save_name, step):
 
 
 def generate_images_from_dataset(model, dataset, num_images=None):
+    if hasattr(model, "predict_dual_targets"):
+        dataset = dataset.unbatch()
+        if num_images is None:
+            num_images = dataset.cardinality()
+
+        dataset = list(dataset.take(num_images).as_numpy_iterator())
+        base_image_path = model.config.get_output_folder("test-images")
+
+        delete_folder(base_image_path)
+        ensure_folder_structure(base_image_path)
+
+        for i, frames in enumerate(tqdm(dataset, total=len(dataset))):
+            if len(frames) == 4:
+                frame0_rgba, frame2_rgba, frame1_rgba, frame3_rgba = [tf.constant(frame) for frame in frames]
+                frame0 = frame0_rgba[..., :3]
+                frame1 = frame1_rgba[..., :3]
+                frame2 = frame2_rgba[..., :3]
+                frame3 = frame3_rgba[..., :3]
+                tf.debugging.assert_equal(tf.shape(frame0)[-1], 3)
+                tf.debugging.assert_equal(tf.shape(frame2)[-1], 3)
+                tf.debugging.assert_equal(tf.shape(frame1)[-1], 3)
+                tf.debugging.assert_equal(tf.shape(frame3)[-1], 3)
+
+                pred1, pred3 = model.predict_dual_targets(frame0[tf.newaxis, ...], frame2[tf.newaxis, ...], training=False)
+                pred1, pred3 = pred1[0], pred3[0]
+
+                image_path = os.sep.join([base_image_path, f"thesis_joint_sample_{i:04d}_f0f2_to_f1f3.png"])
+                titles = ["Input frame0", "Input frame2", "GT frame1", "Pred frame1", "GT frame3", "Pred frame3"]
+                images = [frame0, frame2, frame1, pred1, frame3, pred3]
+            elif len(frames) == 3:
+                frame1_rgba, frame0_rgba, frame2_rgba = [tf.constant(frame) for frame in frames]
+                frame1 = frame1_rgba[..., :3]
+                frame0 = frame0_rgba[..., :3]
+                frame2 = frame2_rgba[..., :3]
+                tf.debugging.assert_equal(tf.shape(frame1)[-1], 3)
+                tf.debugging.assert_equal(tf.shape(frame0)[-1], 3)
+                tf.debugging.assert_equal(tf.shape(frame2)[-1], 3)
+
+                pred0, pred2 = model.predict_dual_targets(frame1[tf.newaxis, ...], training=False)
+                pred0, pred2 = pred0[0], pred2[0]
+
+                image_path = os.sep.join([base_image_path, f"thesis_joint_sample_{i:04d}_f1_to_f0f2.png"])
+                titles = ["Input frame1", "GT frame0", "Pred frame0", "GT frame2", "Pred frame2"]
+                images = [frame1, frame0, pred0, frame2, pred2]
+            else:
+                raise ValueError(f"Unexpected temporal sample shape with {len(frames)} frames")
+
+            fig = plt.figure(figsize=(4 * len(titles), 4))
+            for j in range(len(titles)):
+                plt.subplot(1, len(titles), j + 1)
+                plt.title(titles[j], fontdict={"fontsize": 14})
+                plt.imshow(images[j] * 0.5 + 0.5)
+                plt.axis("off")
+
+            fig.tight_layout()
+            plt.savefig(image_path, transparent=True)
+            plt.close(fig)
+
+        print(f"Generated {i + 1} joint predictions in the test-images folder.")
+        return
+
     dataset = dataset.unbatch()
     if num_images is None:
         num_images = dataset.cardinality()
@@ -167,13 +282,19 @@ def save_model_description(model, folder_path=None):
         folder_path = model.config.get_output_folder()
     ensure_folder_structure(folder_path)
     with open(os.sep.join([folder_path, "model-description.txt"]), "w") as fh:
-        for network in [model.generator, model.discriminator]:
+        networks = [model.generator]
+        if hasattr(model, "discriminators"):
+            networks.extend(model.discriminators)
+        elif hasattr(model, "discriminator"):
+            networks.append(model.discriminator)
+
+        for network in networks:
             network.summary(print_fn=lambda x: fh.write(x + "\n"))
             fh.write("\n" * 3)
 
 
-def save_generator(model):
-    py_model_path = model.config.get_output_folder(["saved-model"])
+def save_generator(model, sub_folder="saved-model"):
+    py_model_path = model.config.get_output_folder([sub_folder])
     delete_folder(py_model_path)
     ensure_folder_structure(py_model_path)
 

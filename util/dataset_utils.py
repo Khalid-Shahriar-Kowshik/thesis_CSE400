@@ -196,6 +196,39 @@ def load_multi_domain_ds(config):
         .map(create_multi_domain_image_loader(config, "train"),
              num_parallel_calls=tf.data.AUTOTUNE)
 
+    # Explicit temporal contracts for thesis modes:
+    #   4-frame incoming order: (frame0, frame1, frame2, frame3)
+    #   4-frame outgoing order: (frame0, frame2, frame1, frame3)
+    #                           (input0, input2, target1, target3)
+    #   3-frame incoming order: (frame0, frame1, frame2)
+    #   3-frame outgoing order: (frame1, frame0, frame2)
+    #                           (input1, target0, target2)
+    use_joint_temporal_contract = config.number_of_domains == 4 and config.domains == ["frame0", "frame1", "frame2", "frame3"]
+    use_single_input_temporal_contract = config.number_of_domains == 3 and config.domains == ["frame0", "frame1", "frame2"]
+
+    reorder_contract = None
+    if use_joint_temporal_contract:
+        def reorder_joint_contract(frame0, frame1, frame2, frame3):
+            tf.debugging.assert_equal(tf.shape(frame0)[-1], config.input_channels)
+            tf.debugging.assert_equal(tf.shape(frame1)[-1], config.input_channels)
+            tf.debugging.assert_equal(tf.shape(frame2)[-1], config.input_channels)
+            tf.debugging.assert_equal(tf.shape(frame3)[-1], config.input_channels)
+            return frame0, frame2, frame1, frame3
+
+        reorder_contract = reorder_joint_contract
+    elif use_single_input_temporal_contract:
+        def reorder_single_input_contract(frame0, frame1, frame2):
+            tf.debugging.assert_equal(tf.shape(frame0)[-1], config.input_channels)
+            tf.debugging.assert_equal(tf.shape(frame1)[-1], config.input_channels)
+            tf.debugging.assert_equal(tf.shape(frame2)[-1], config.input_channels)
+            return frame1, frame0, frame2
+
+        reorder_contract = reorder_single_input_contract
+
+    if reorder_contract is not None:
+        train_ds = train_ds.map(reorder_contract,
+                                num_parallel_calls=tf.data.AUTOTUNE)
+
     should_augment = should_augment_hue or should_augment_translation
     if should_augment:
         train_ds = train_ds \
@@ -204,12 +237,21 @@ def load_multi_domain_ds(config):
 
     train_ds = train_ds \
         .map(normalize_all, num_parallel_calls=tf.data.AUTOTUNE) \
-        .batch(batch_size)
+        .batch(batch_size) \
+        .prefetch(tf.data.AUTOTUNE)
 
     test_ds = test_ds.map(create_multi_domain_image_loader(config, "test"),
-                          num_parallel_calls=tf.data.AUTOTUNE) \
+                          num_parallel_calls=tf.data.AUTOTUNE)
+
+    if reorder_contract is not None:
+        test_ds = test_ds.map(reorder_contract,
+                              num_parallel_calls=tf.data.AUTOTUNE)
+
+    test_ds = test_ds \
         .map(normalize_all, num_parallel_calls=tf.data.AUTOTUNE) \
-        .batch(batch_size)
+        .batch(batch_size) \
+        .cache() \
+        .prefetch(tf.data.AUTOTUNE)
     return train_ds, test_ds
 
 
